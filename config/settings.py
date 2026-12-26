@@ -68,12 +68,45 @@ class Settings(BaseSettings):
         description="Maximum tokens for LLM generation",
     )
 
-    # Paper Collection Configuration
-    papers_fetch_limit: int = Field(
-        default=30,
+    # Rate Limiting Configuration
+    openai_max_concurrent_requests: int = Field(
+        default=5,
         gt=0,
-        le=100,
-        description="Number of papers to fetch from API",
+        le=20,
+        description="Maximum concurrent OpenAI API requests",
+    )
+
+    # Paper Collection Configuration
+    paper_collection_limit: int = Field(
+        default=100,
+        gt=0,
+        le=200,
+        description="Number of papers to fetch from API per collection",
+    )
+    paper_min_upvotes: int = Field(
+        default=10,
+        ge=0,
+        description="Minimum upvotes required for HuggingFace collection (0 to disable)",
+    )
+    paper_min_citations: int = Field(
+        default=10,
+        ge=0,
+        description="Minimum citation count required for Semantic Scholar collection (0 to disable)",
+    )
+    paper_max_age_days: int = Field(
+        default=365,
+        gt=0,
+        le=730,
+        description="Maximum paper age in days for Semantic Scholar (HuggingFace uses weekly trending)",
+    )
+    paper_source: Literal["huggingface", "semantic_scholar", "both"] = Field(
+        default="huggingface",
+        description="Paper source: huggingface, semantic_scholar, or both",
+    )
+    collection_interval_hours: float = Field(
+        default=24.0,
+        gt=0,
+        description="Interval between paper collections in hours",
     )
     papers_fetch_schedule: str = Field(
         default="0 9 * * 1",
@@ -93,6 +126,15 @@ class Settings(BaseSettings):
         le=1.0,
         description="Minimum cosine similarity score for recommendations",
     )
+    auto_recommend_enabled: bool = Field(
+        default=False,
+        description="Enable automatic scheduled recommendations",
+    )
+    auto_recommend_interval_hours: float = Field(
+        default=24.0,
+        gt=0,
+        description="Interval between automatic recommendations in hours",
+    )
 
     # Application Configuration
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(
@@ -102,6 +144,12 @@ class Settings(BaseSettings):
     environment: Literal["development", "staging", "production"] = Field(
         default="development",
         description="Application environment",
+    )
+
+    # CORS Configuration
+    cors_allowed_origins: str = Field(
+        default="*",
+        description="Comma-separated list of allowed CORS origins (use '*' for development only)",
     )
 
     @field_validator("slack_bot_token")
@@ -167,6 +215,22 @@ class Settings(BaseSettings):
             True
         """
         return self.environment == "development"
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        """Get CORS allowed origins as a list.
+
+        Returns:
+            list[str]: List of allowed origins
+
+        Examples:
+            >>> settings = Settings(cors_allowed_origins="https://example.com,https://app.example.com")
+            >>> settings.cors_origins_list
+            ['https://example.com', 'https://app.example.com']
+        """
+        if self.cors_allowed_origins == "*":
+            return ["*"]
+        return [origin.strip() for origin in self.cors_allowed_origins.split(",") if origin.strip()]
 
 
 @lru_cache

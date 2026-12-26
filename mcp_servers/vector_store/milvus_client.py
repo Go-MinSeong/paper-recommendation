@@ -122,6 +122,10 @@ class MilvusClient:
             self._collection.load()
             log.info(f"Collection '{self.collection_name}' loaded into memory")
 
+            # Log collection statistics
+            num_entities = self._collection.num_entities
+            log.debug(f"[DB Stats] Collection '{self.collection_name}' contains {num_entities} papers")
+
         except Exception as e:
             error_msg = f"Failed to ensure collection: {str(e)}"
             log.error(error_msg)
@@ -175,6 +179,21 @@ class MilvusClient:
                     name="upvotes",
                     dtype=DataType.INT64,
                 ),
+                FieldSchema(
+                    name="authors",
+                    dtype=DataType.VARCHAR,
+                    max_length=1000,
+                ),
+                FieldSchema(
+                    name="ai_summary",
+                    dtype=DataType.VARCHAR,
+                    max_length=2000,
+                ),
+                FieldSchema(
+                    name="published_at",
+                    dtype=DataType.VARCHAR,
+                    max_length=30,
+                ),
             ]
 
             schema = CollectionSchema(
@@ -218,6 +237,9 @@ class MilvusClient:
         urls: list[str],
         embeddings: list[list[float]],
         upvotes: list[int],
+        authors: list[str] | None = None,
+        ai_summaries: list[str] | None = None,
+        published_at_list: list[str] | None = None,
     ) -> list[str]:
         """Insert paper embeddings into Milvus.
 
@@ -228,6 +250,9 @@ class MilvusClient:
             urls: List of paper URLs
             embeddings: List of embedding vectors
             upvotes: List of upvote counts
+            authors: List of author strings (optional)
+            ai_summaries: List of AI-generated summaries (optional)
+            published_at_list: List of publication dates as ISO strings (optional)
 
         Returns:
             list[str]: List of inserted IDs
@@ -245,14 +270,29 @@ class MilvusClient:
             ...     abstracts=["Abstract"],
             ...     urls=["https://example.com"],
             ...     embeddings=[[0.1, 0.2, ...]],
-            ...     upvotes=[10]
+            ...     upvotes=[10],
+            ...     authors=["John Doe, Jane Smith"],
+            ...     ai_summaries=["AI generated summary text"],
+            ...     published_at_list=["2025-01-28"]
             ... )
         """
         if not self._collection:
             raise MilvusError("Collection not initialized. Call connect() first.")
 
+        # Default authors to empty strings if not provided
+        if authors is None:
+            authors = [""] * len(paper_ids)
+
+        # Default ai_summaries to empty strings if not provided
+        if ai_summaries is None:
+            ai_summaries = [""] * len(paper_ids)
+
+        # Default published_at_list to empty strings if not provided
+        if published_at_list is None:
+            published_at_list = [""] * len(paper_ids)
+
         # Validate input lengths
-        lengths = [len(paper_ids), len(titles), len(abstracts), len(urls), len(embeddings), len(upvotes)]
+        lengths = [len(paper_ids), len(titles), len(abstracts), len(urls), len(embeddings), len(upvotes), len(authors), len(ai_summaries), len(published_at_list)]
         if len(set(lengths)) != 1:
             raise ValueError(f"All input lists must have the same length, got {lengths}")
 
@@ -270,11 +310,23 @@ class MilvusClient:
                 urls,
                 embeddings,
                 upvotes,
+                authors,
+                ai_summaries,
+                published_at_list,
             ]
 
             log.info(f"Inserting {len(paper_ids)} papers into Milvus")
 
+            # Log papers being inserted
+            for i, (pid, title) in enumerate(zip(paper_ids, titles)):
+                log.debug(f"[Insert] Paper {i+1}: ID={pid}, Title='{title[:50]}...'")
+
             insert_result = self._collection.insert(data)
+
+            # Flush to ensure data is persisted
+            self._collection.flush()
+            current_count = self._collection.num_entities
+            log.debug(f"[Insert] Collection now contains {current_count} papers after insert")
 
             log.info(f"Successfully inserted {len(insert_result.primary_keys)} papers")
 
@@ -319,6 +371,10 @@ class MilvusClient:
         try:
             log.info(f"Searching for top {top_k} similar papers (min_score={min_score})")
 
+            # Log query embedding info
+            log.debug(f"[Search] Query embedding dimension: {len(query_embedding)}")
+            log.debug(f"[Search] Query embedding sample (first 5): {query_embedding[:5]}")
+
             search_params = {
                 "metric_type": "COSINE",
                 "params": {"nprobe": 10},
@@ -328,14 +384,24 @@ class MilvusClient:
                 data=[query_embedding],
                 anns_field="embedding",
                 param=search_params,
-                limit=top_k * 2,  # Fetch more to filter by score
-                output_fields=["paper_id", "title", "abstract", "url", "upvotes"],
+                limit=top_k,  # Return exactly top_k after filtering
+                output_fields=["paper_id", "title", "abstract", "url", "upvotes", "authors", "ai_summary", "published_at"],
             )
+
+            # Log raw search results
+            total_hits = sum(len(hits) for hits in results)
+            log.debug(f"[Search] Raw results from Milvus: {total_hits} hits")
 
             # Filter and format results
             filtered_results = []
+            filtered_out_count = 0
             for hits in results:
                 for hit in hits:
+                    log.debug(
+                        f"[Search] Paper: '{hit.entity.get('title', 'N/A')[:50]}...' | "
+                        f"Score: {hit.score:.4f} | "
+                        f"Pass threshold: {hit.score >= min_score}"
+                    )
                     if hit.score >= min_score:
                         filtered_results.append({
                             "paper_id": hit.entity.get("paper_id"),
@@ -343,19 +409,64 @@ class MilvusClient:
                             "abstract": hit.entity.get("abstract"),
                             "url": hit.entity.get("url"),
                             "upvotes": hit.entity.get("upvotes"),
+                            "authors": hit.entity.get("authors", ""),
+                            "ai_summary": hit.entity.get("ai_summary", ""),
+                            "published_at": hit.entity.get("published_at", ""),
                             "score": float(hit.score),
                         })
+                    else:
+                        filtered_out_count += 1
 
             # Sort by score and limit to top_k
             filtered_results.sort(key=lambda x: x["score"], reverse=True)
             filtered_results = filtered_results[:top_k]
 
+            log.debug(f"[Search] Filtered out {filtered_out_count} papers below min_score={min_score}")
             log.info(f"Found {len(filtered_results)} papers matching criteria")
 
             return filtered_results
 
         except Exception as e:
             error_msg = f"Failed to search: {str(e)}"
+            log.error(error_msg)
+            raise MilvusError(error_msg) from e
+
+    async def get_existing_paper_ids(self) -> set[str]:
+        """Get all existing paper IDs in the collection.
+
+        Returns:
+            set[str]: Set of paper IDs currently stored
+
+        Raises:
+            MilvusError: If query fails
+
+        Examples:
+            >>> client = MilvusClient()
+            >>> await client.connect()
+            >>> existing_ids = await client.get_existing_paper_ids()
+            >>> print(f"Found {len(existing_ids)} papers")
+        """
+        if not self._collection:
+            raise MilvusError("Collection not initialized. Call connect() first.")
+
+        try:
+            log.debug("Querying existing paper IDs from Milvus")
+
+            # Query all paper_ids from the collection
+            results = self._collection.query(
+                expr="",
+                output_fields=["paper_id"],
+                limit=16384,  # Milvus default max limit
+            )
+
+            paper_ids = {item["paper_id"] for item in results}
+
+            log.info(f"Found {len(paper_ids)} existing papers in collection")
+
+            return paper_ids
+
+        except Exception as e:
+            error_msg = f"Failed to get existing paper IDs: {str(e)}"
             log.error(error_msg)
             raise MilvusError(error_msg) from e
 

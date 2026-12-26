@@ -67,6 +67,21 @@ services:
     networks:
       - milvus
 
+  # Attu - Milvus GUI Management Tool
+  attu:
+    container_name: milvus-attu
+    image: zilliz/attu:v2.4
+    environment:
+      MILVUS_URL: milvus:19530
+    ports:
+      - "8088:3000"
+    depends_on:
+      milvus:
+        condition: service_healthy
+    networks:
+      - milvus
+    restart: unless-stopped
+
   # Main Application
   app:
     build:
@@ -76,6 +91,7 @@ services:
     env_file:
       - .env
     volumes:
+      - .:/app
       - ./data:/app/data
       - ./logs:/app/logs
       - ./src:/app/src
